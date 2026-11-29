@@ -410,7 +410,9 @@ console.log(NL + '⑤ 客户端 bundle：私有化官方轨迹（vendored）+ gl
 }
 
 console.log(NL + '⑥ 投影单元真的能被 host 注册表驱动并发布 wire 值');
-{
+if (SessionProjectionRegistry === null) {
+  console.log('  ⏭  跳过：DSH_CHECKOUT 指向的检出里没有 dsh-session-projection');
+} else {
   const ctx = new Context();
   new SessionStore(ctx);
   new SessionProjectionRegistry(ctx);

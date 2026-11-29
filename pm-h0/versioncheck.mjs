@@ -9,14 +9,17 @@ const NL = String.fromCharCode(10);
 let pass = 0, fail = 0;
 const ok = (cond, label, extra) => { if (cond) { pass++; console.log('  ✅ ' + label); } else { fail++; console.log('  ❌ ' + label + (extra === undefined ? '' : '  → ' + extra)); } };
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
-const JsTag = new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', resolve: () => true, construct: (d) => ({ __js: d }) });
+/** js-yaml 是可选依赖：缺失时跳过 yaml 相关检查。 */
+const JsTag = yaml === null ? null : new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', resolve: () => true, construct: (d) => ({ __js: d }) });
 
 console.log(NL + '① package.json');
 ok(/^\d+\.\d+\.\d+$/.test(pkg.version), '语义化版本', pkg.version);
 ok(Array.isArray(pkg.dsh?.bundle?.patch), 'dsh.bundle.patch 存在');
 
 console.log(NL + '② bundle patch 通用化');
-{
+if (yaml === null) {
+  console.log('  ⏭  跳过：没有 js-yaml（DSH_CHECKOUT 指向的检出里没装）');
+} else {
   const doc = yaml.load(readFileSync(new URL('./cordis.patch.yml', import.meta.url), 'utf8'), { schema: yaml.DEFAULT_SCHEMA.extend([JsTag]) });
   const rows = Array.isArray(doc) ? doc.flatMap((entry) => entry.insert ?? []) : [];
   const pm = rows.find((row) => row.id === 'plastic-memories-ui');
