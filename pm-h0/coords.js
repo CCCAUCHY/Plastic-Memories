@@ -13,8 +13,6 @@
  * @module dsh-plugin-plastic-memories-h0/coords
  */
 
-import { describeGroupings, openSetProfile } from './grouping.js';
-
 /** 能产生模型可见消息的事件类型（= 工作面上的节点）。**全插件只有这一份定义。** */
 export const SURFACE_TYPES = new Set([
   'system/message',
@@ -132,19 +130,6 @@ export function messageText(message) {
   return parts.join(String.fromCharCode(10));
 }
 
-/**
- * 自适应截断：短消息整条显示，长消息保留首尾（预览专用）。
- * @param {string} text - 原文。
- * @param {number} head - 头部保留字符数。
- * @param {number} tail - 尾部保留字符数。
- * @returns {string} 单行摘要。
- */
-export function clip(text, head = 80, tail = 40) {
-  const oneLine = String(text).replace(/\s+/g, ' ').trim();
-  if (oneLine.length <= head + tail + 5) return oneLine;
-  return oneLine.slice(0, head) + '……' + oneLine.slice(-tail);
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 3. 工作面快照与定位
 // ─────────────────────────────────────────────────────────────────────────────
@@ -159,30 +144,32 @@ export function surfaceNodes(session) {
 }
 
 /**
- * 把一个 seq 解析成工作面下标。
- * @param {object} session - 目标会话。
- * @param {number} seq - 事件 seq。
- * @returns {number} 下标；不在工作面上时 §-1§。
- */
-export function indexOfSeq(session, seq) {
-  return surfaceNodes(session).indexOf(seq);
-}
-
-/**
- * 把当前工作面拍成带世代号的清单。
+ * 把一个 surfaceOp 事件叠加到节点 seq 列表上（纯函数，原地修改传入数组）。
  *
- * 世代内序号是**稳定前缀**：新消息追加在尾部、替换是原位的，已有位置不动（已实测）。
- * @param {object} session - 目标会话。
- * @returns {{generation: number, nodes: number[], entries: Array<object>}} 快照。
+ * 这是全插件唯一的一份 surface fold，safetyZoneState / retrospect 回放 /
+ * 测试都复用它，避免“每个模块自己猜一遍 DSH 的 append/replace 语义”。
+ *
+ * @param {number[]} nodes - 当前工作面 seq 列表（会被修改）。
+ * @param {object} event - 会话事件。
  */
-export function snapshotSurface(session) {
-  const nodes = surfaceNodes(session);
-  const entries = nodes.map((seq, index) => {
-    const event = session.eventAt(seq);
-    const message = derivedMessage(session, event);
-    return { seq, index, event, message, text: messageText(message) };
-  });
-  return { generation: session.surface.replaceGeneration, nodes, entries };
+export function applySurfaceEvent(nodes, event) {
+  const op = event?.surfaceOp;
+  if (op === 'append' || op?.op === 'append') {
+    if (SURFACE_TYPES.has(event.type)) nodes.push(event.seq);
+    return;
+  }
+  if (op === null || typeof op !== 'object' || op.op !== 'replace') return;
+  let start = nodes.indexOf(op.startSeq);
+  let end = nodes.indexOf(op.endSeq);
+  if (start < 0 || end < start) {
+    // 防御：旧日志可能只有 sourceEventSeqs。端点找不到时按引用段折叠；
+    // 仍然找不到就退化成追加，宁可少一代记录也不写坏整份状态。
+    const refs = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : [];
+    start = nodes.indexOf(refs[0]);
+    end = start < 0 ? -1 : start + refs.length - 1;
+  }
+  if (start >= 0 && end >= start) nodes.splice(start, end - start + 1, event.seq);
+  else nodes.push(event.seq);
 }
 
 /**
@@ -214,95 +201,7 @@ export function indexOfCall(session, ownerCallId) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 5. 同一步的其它调用
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 列出本步里**除了本次调用之外**的其它工具调用。
- *
- * 用途是工具回执里的**告知**（「本步还调用了 X，它的结果会被一并隐去」），
- * 不是拒绝 —— 要不要连同步里其它结果一起自噬，由模型自己决定。
- *
- * 两种呈现分别取证：
- * - PTC：同一 rootCallId 下的全部 tool/ptc-dispatch-start；
- * - native：承载 ownerCallId 的那条 assistant 消息里的全部 tool-call 块。
- * @param {object} session - 目标会话。
- * @param {string} ownerCallId - 承载本次调用的调用 id（PTC 下是 rootCallId）。
- * @param {string} selfCallId - 本次调用自己的 id，会被排除。
- * @returns {Array<{callId: string, name: string}>} 同伴调用清单；空表示本步是干净的。
- */
-export function stepPeers(session, ownerCallId, selfCallId) {
-  const ptc = [];
-  for (const event of session.snapshotEvents()) {
-    if (event.type !== 'tool/ptc-dispatch-start') continue;
-    if (event.data?.rootCallId !== ownerCallId) continue;
-    ptc.push({ callId: event.data?.subCallId, name: String(event.data?.name) });
-  }
-  if (ptc.length > 0) return ptc.filter((c) => c.callId !== selfCallId);
-  for (const seq of session.surface.nodes) {
-    const event = session.eventAt(seq);
-    if (event === undefined || event.type !== 'assistant/message') continue;
-    const content = event.data.message.content;
-    if (!Array.isArray(content)) continue;
-    const calls = content.filter((b) => b !== null && typeof b === 'object' && b.type === 'tool-call');
-    if (!calls.some((c) => callIdOf(c) === ownerCallId)) continue;
-    return calls.map((c) => ({ callId: callIdOf(c), name: String(c.name) })).filter((c) => c.callId !== selfCallId);
-  }
-  return [];
-}
-// ─────────────────────────────────────────────────────────────────────────────
-// 4. tool-call / tool-result 配对
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 逐个工作面位置计算「未闭合关系」的开集大小，用于判断切口是否平衡。
- *
- * **实现已下沉到 grouping.js** —— 这里只保留导出名，
- * 让「什么算合法切口」在全插件只有一处定义（开集归零）。
- * @param {object} session - 目标会话。
- * @returns {{before: Map<number, number>, after: Map<number, number>, malformed: number}} 结果。
- */
-export function pairingMaps(session) {
-  return openSetProfile(session);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 7. 区间配对平衡校验
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * 校验一个区间**配对平衡**（不拆开 tool-call / tool-result）。
- *
- * 这条校验的由来是一次实测事故：投影区间的一端切在工具对中间 ——
- * assistant/message（带 tool-call）留在工作面上、它的 tool/result 被吞掉。
- * 后果是 pairingMaps 的开集**永不闭合**：之后每一次操作都被判「拆开配对」，
- * 插件彻底卡死（在 session-d7e22544 那份真实日志里实测到 8 个位置开集不为 0）。
- *
- * @param {object} session - 目标会话。
- * @param {number} startIndex - 起点下标。
- * @param {number} endIndex - 终点下标。
- * @returns {{ok: boolean, reason?: string}} 校验结果。
- */
-export function checkBalanced(session, startIndex, endIndex) {
-  const nodes = surfaceNodes(session);
-  const startSeq = nodes[startIndex];
-  const endSeq = nodes[endIndex];
-  if (startSeq === undefined || endSeq === undefined) return { ok: false, reason: 'span endpoints are not on the current surface' };
-  const { before, after } = pairingMaps(session);
-  const beforeOk = (before.get(startSeq) ?? 1) === 0;
-  const afterOk = (after.get(endSeq) ?? 1) === 0;
-  if (beforeOk && afterOk) return { ok: true };
-  const which = !beforeOk && !afterOk ? 'both ends' : beforeOk ? 'after the end' : 'before the start';
-  return {
-    ok: false,
-    // 按注册表说出**是哪种组合**被拆开 —— 不写死 tool-call，
-    // 将来加了新组合类型，错误信息自动跟上（见 grouping.js 的扩展指南）。
-    reason: 'this span would split ' + describeGroupings() + ' at ' + which + ' (real providers reject that). Align the span to the unit boundary.',
-  };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 8. 本步整组（msg_* = 0 的语义）
+// 4. 本步整组（this 的语义）
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**

@@ -7,7 +7,7 @@
  * @module dsh-plugin-plastic-memories-h0/units
  */
 
-import { callIdOf, derivedMessage, messageText, roleOfEvent, surfaceNodes } from './coords.js';
+import { callIdOf, derivedMessage, messageText, resultCallIdOf, roleOfEvent, surfaceNodes } from './coords.js';
 
 const AUTO_OTHER = new Set([
   'runtime-context', 'time-context', 'permission', 'workspace', 'sandbox',
@@ -68,20 +68,28 @@ export function currentUnits(session, options = {}) {
     const seq = nodes[index];
     const event = session.eventAt(seq);
     if (event === undefined) continue;
-    // 自动隐藏/纯 hide 写出的空 developer 是 surface 空洞，不是模型消息；
-    // 它不参与单元编号，否则 retrospect(self) 的 count 会被空洞越撑越大。
-    if (event.type === 'developer/message') {
-      const hiddenMessage = session.deriveEventMessage(event);
-      const hiddenSource = hiddenMessage?.source ?? event.data?.message?.source;
-      const hiddenContent = Array.isArray(hiddenMessage?.content) ? hiddenMessage.content : [];
-      if (hiddenContent.length === 0 && (hiddenSource?.kind === 'pm-surface' || String(hiddenSource?.note ?? '').startsWith('auto-hide'))) continue;
-    }
+    // DSH 对空 content 的 system/developer/assistant 都返回 null：它们不是模型
+    // 可见消息，只是 surface 上的空洞。空洞不占 unit 编号，否则 retrospect
+    // 与 plasticize 的 unit 会一起漂移。
+    const message = derivedMessage(session, event);
+    if (message === undefined) continue;
     if (event.type === 'assistant/message') {
       const unitEvents = [{ seq, event }];
+      // 只吞并**属于这条 assistant 的** tool/result；孤儿结果或属于别的调用的
+      // 结果必须单独成单元，和 messages.js 的分组规则保持一致。
+      const pending = new Set(
+        (Array.isArray(message.content) ? message.content : [])
+          .filter((block) => block?.type === 'tool-call')
+          .map((block) => callIdOf(block))
+          .filter((id) => typeof id === 'string'),
+      );
       let cursor = index + 1;
-      while (cursor < nodes.length) {
+      while (cursor < nodes.length && pending.size > 0) {
         const next = session.eventAt(nodes[cursor]);
         if (!isToolResult(next)) break;
+        const callId = resultCallIdOf(next.data?.message);
+        if (typeof callId !== 'string' || !pending.has(callId)) break;
+        pending.delete(callId);
         unitEvents.push({ seq: nodes[cursor], event: next });
         cursor += 1;
       }
@@ -131,18 +139,6 @@ function makeUnit(session, items, locks) {
   };
 }
 
-/** 找一个调用所在的单元。 */
-export function unitOfCall(session, ownerCallId, options = {}) {
-  if (typeof ownerCallId !== 'string') return undefined;
-  const units = currentUnits(session, options);
-  return units.find((unit) => unit.calls.some((call) => call.id === ownerCallId));
-}
-
-/** 按序号取单元；越界返回 undefined。 */
-export function unitAt(units, n) {
-  return Number.isSafeInteger(n) && n >= 0 && n < units.length ? units[n] : undefined;
-}
-
 /** 区间连接词：to / through / til / 短横线。 */
 const UNIT_RANGE_SEP = '(?:to|through|til|-|–)';
 
@@ -156,76 +152,71 @@ const UNIT_RANGE_SEP = '(?:to|through|til|-|–)';
  */
 export const UNIT_SELECTOR_SOURCE = 'this|unit\\s*\\d+(?:\\s*' + UNIT_RANGE_SEP + '\\s*(?:unit\\s*)?\\d+)?|\\d+(?:\\s*' + UNIT_RANGE_SEP + '\\s*\\d+)?';
 
-const SELECTOR_ANY = new RegExp('^(?:' + UNIT_SELECTOR_SOURCE + ')$', 'iu');
 const SELECTOR_ONE = new RegExp('^(?:unit\\s*)?(\\d+)$', 'iu');
 const SELECTOR_SPAN = new RegExp('^(?:unit\\s*)?(\\d+)\\s*' + UNIT_RANGE_SEP + '\\s*(?:unit\\s*)?(\\d+)$', 'iu');
 
 /** 是否是 `this` 选择器（具体单元号由 unitops 解析）。 */
 export function isThisSelector(raw) {
-  return typeof raw === 'string' && /^this$/iu.test(raw.trim().replace(/:$/, '').trim());
+  return typeof raw === 'string' && /^this$/iu.test(raw.trim().replace(/[:：]$/, '').trim());
 }
 
 /**
- * 解析单元选择器。
+ * 解析单元选择器为**端点**，不展开区间。
+ *
+ * 单独提供端点是必要的：模型可能写 `unit 0 to 100000000`，先展开再检查越界
+ * 会直接分配一个巨大的数组。调用方应当先检查端点是否落在当前单元表内，
+ * 再决定是否展开。
+ *
  * @param {unknown} raw - 选择器。
- * @returns {number[]} 单元序号（升序，含两端）。
+ * @returns {{start: number, end: number}} 单元序号端点（含）。
  */
-export function parseUnitRange(raw) {
-  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return [raw];
+export function parseUnitSpan(raw) {
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
+    return { start: raw, end: raw };
+  }
   if (typeof raw === 'string') {
-    const text = raw.trim().replace(/:$/, '').trim();
+    const text = raw.trim().replace(/[:：]$/, '').trim();
     if (isThisSelector(text)) {
       throw new Error('"this" 需要由调用方解析成具体单元号，不能直接求值');
     }
-    if (SELECTOR_ANY.test(text)) {
-      const span = SELECTOR_SPAN.exec(text);
-      if (span !== null) {
-        const a = Number(span[1]);
-        const b = Number(span[2]);
-        if (a > b) throw new Error('unit range start must not exceed its end: ' + text);
-        return Array.from({ length: b - a + 1 }, (_, i) => a + i);
-      }
-      const one = SELECTOR_ONE.exec(text);
-      if (one !== null) return [Number(one[1])];
+    const span = SELECTOR_SPAN.exec(text);
+    if (span !== null) {
+      const start = Number(span[1]);
+      const end = Number(span[2]);
+      if (start > end) throw new Error('unit range start must not exceed its end: ' + text);
+      return { start, end };
     }
+    const one = SELECTOR_ONE.exec(text);
+    if (one !== null) return { start: Number(one[1]), end: Number(one[1]) };
   }
   throw new Error('unit selector must look like "unit 17" or "unit 17 to 28" (got ' + JSON.stringify(raw) + ')');
 }
 
-/** 选择器：数字、区间字符串、数组或 "this"（由调用方先转换为数字）。 */
+/**
+ * 解析单元选择器并展开成序号数组。
+ *
+ * @param {unknown} raw - 选择器。
+ * @param {{max?: number}} [options] - 允许展开的最大单元数（防御超大区间）。
+ * @returns {number[]} 单元序号（升序，含两端）。
+ */
+export function parseUnitRange(raw, options = {}) {
+  const { start, end } = parseUnitSpan(raw);
+  const max = Number.isSafeInteger(options.max) && options.max > 0 ? options.max : 100000;
+  if (end - start + 1 > max) {
+    throw new Error('unit range is too large: ' + String(start) + ' to ' + String(end) + ' exceeds ' + String(max) + ' units');
+  }
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+}
+
+/** 把一组单值选择器展开成升序单元号（`this` 由调用方先转换）。 */
 export function selectUnits(units, selectors) {
   const chosen = new Set();
   for (const selector of selectors) {
-    for (const n of parseUnitRange(selector)) {
-      if (n >= units.length) throw new Error('unit ' + n + ' is out of range (current generation has ' + units.length + ' units)');
-      chosen.add(n);
+    const { start, end } = parseUnitSpan(selector);
+    if (start < 0 || end >= units.length) {
+      throw new Error('unit ' + (start < 0 ? start : end) + ' is out of range (current generation has ' + units.length + ' units)');
     }
+    for (let n = start; n <= end; n += 1) chosen.add(n);
   }
   return [...chosen].sort((a, b) => a - b);
-}
-
-/** 单元缩略预览：一行一单元，带序号/类型/锁标记。 */
-export function renderUnitPreview(units) {
-  return units.map((unit) => {
-    const head = '#' + String(unit.n) + ' [' + unit.type + ']' + (unit.locked ? ' [locked]' : '');
-    const text = unit.text.replace(/\s+/g, ' ').trim();
-    const clipped = text.length <= 180 ? text : text.slice(0, 120) + '……' + text.slice(-40);
-    return head + (clipped.length > 0 ? ' ' + clipped : '');
-  }).join(String.fromCharCode(10));
-}
-
-/** 普通完整单元输出（去掉内部 raw 引用）。 */
-export function unitView(unit) {
-  return {
-    n: unit.n,
-    type: unit.type,
-    role: unit.role,
-    autoInjected: unit.autoInjected,
-    autoRefresh: unit.autoRefresh,
-    locked: unit.locked,
-    text: unit.text,
-    calls: unit.calls,
-    results: unit.results.map((result) => ({ text: result.text, isError: result.isError })),
-    seqs: unit.seqs,
-  };
 }

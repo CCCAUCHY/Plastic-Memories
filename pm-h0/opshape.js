@@ -52,8 +52,8 @@ export function normalizeOp(raw, index) {
   return { positions: raw.positions, new_text: newText, lock_this: lockThis };
 }
 
-const COLON_OP = new RegExp('^(' + UNIT_SELECTOR_SOURCE + ')\\s*:\\s*([\\s\\S]*)$', 'iu');
-const BARE_OP = new RegExp('^(' + UNIT_SELECTOR_SOURCE + ')\\s*:?$', 'iu');
+const COLON_OP = new RegExp('^(' + UNIT_SELECTOR_SOURCE + ')\\s*[:：][ \\t]?([\\s\\S]*)$', 'iu');
+const BARE_OP = new RegExp('^(' + UNIT_SELECTOR_SOURCE + ')\\s*[:：]?[ \\t]*$', 'iu');
 
 /**
  * 把命令里的一段文本解析成与工具相同的 op 形状。
@@ -64,7 +64,7 @@ const BARE_OP = new RegExp('^(' + UNIT_SELECTOR_SOURCE + ')\\s*:?$', 'iu');
  *   - `unit 17: 文本`       → positions: "unit 17"，new_text: "文本"
  *   - `unit 17 to 28: 文本`  → positions: "unit 17 to 28"
  *   - `this: 文本`           → positions: "this"
- *   - `unit 17`             → positions: ["unit 17"]，new_text: ""（纯隐藏）
+ *   - `unit 17`             → positions: "unit 17"，new_text: ""（纯隐藏）
  * @param {string} text - 命令剩余部分。
  * @param {{allowThis?: boolean}} [options] - allowThis=false 时 `this` 直接报错
  *   （它指模型本次调用所在单元，用户手打命令时没有这个锚点）。
@@ -96,7 +96,8 @@ export function normalizeSelector(value, label = 'positions') {
 
 /** 纯语法解析，不判断 this 的可用性。 */
 function parseOpSource(text) {
-  const source = String(text ?? '').trim();
+  // 只去掉开头的空白；替代文本的尾随空格/换行必须原样保留。
+  const source = String(text ?? '').replace(/^[ \t\r\n]+/, '');
   const withText = COLON_OP.exec(source);
   if (withText !== null) return normalizeOp({ positions: withText[1], new_text: withText[2] }, 0);
   const bare = BARE_OP.exec(source);

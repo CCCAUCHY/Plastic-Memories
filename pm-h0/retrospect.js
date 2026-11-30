@@ -2,28 +2,17 @@
  * PM · retrospect —— 只读查询逻辑世代（历史或当前 self）的上下文。
  *
  * 历史世代回放到其 execute 调用及 tool result 为止；当前 self 直接返回
- * 当前 surface。默认返回结构化 JSON（PTC 友好），preview:true 时复用
- * set 预览渲染，返回缩略文本而不是完整 messages。
+ * 当前 surface。返回结构化 JSON（PTC 友好），不提供预览模式。
  *
  * 被该世代隐藏掉的原文属于上一代，不在本工具的输出里。
  *
  * @module dsh-plugin-plastic-memories-h0/retrospect
  */
 
-import { SURFACE_TYPES, derivedMessage, messageText } from './coords.js';
+import { currentUnits } from './units.js';
 import { logicalGenerations } from './engine.js';
 import { logicalBoundaries } from './boundaries.js';
 import { rowsAt, cutoffForCall, windowRows } from './messages.js';
-
-/** 事件类型到角色名的兜底映射（正常消息直接读 message.role）。 */
-const ROLE_BY_TYPE = Object.freeze({
-  'user/message': 'user',
-  'developer/message': 'developer',
-  'assistant/message': 'assistant',
-  'system/message': 'system',
-  'tool/result': 'tool',
-});
-
 
 /** 工具结果事件的文本（用于读取 execute 结果里的逻辑世代 marker）。 */
 function eventText(event) {
@@ -94,21 +83,6 @@ export function retrospect(session, args) {
  * @param {number} generation - 逻辑世代号（0 起，与 self - k 标签里的「逻辑」一致）。
  * @returns {string} JSON 文本。
  */
-/** Find the surface tool/result seq belonging to an execute call (PTC uses the root run_code result). */
-function executeResultSeq(events, callId) {
-  if (typeof callId !== 'string') return undefined;
-  const cut = callId.indexOf(':ptc:');
-  const owner = cut === -1 ? callId : callId.slice(0, cut);
-  let found;
-  for (const event of events) {
-    if (event.type !== 'tool/result') continue;
-    const message = event.data?.message;
-    const id = message?.toolCallId ?? message?.source?.callId;
-    if (id === callId || id === owner) found = event.seq;
-  }
-  return found;
-}
-
 export function retrospectGeneration(session, generation, options = {}) {
   const head = Number.isSafeInteger(options.head) && options.head > 0 ? options.head : 0;
   const tail = Number.isSafeInteger(options.tail) && options.tail > 0 ? options.tail : 0;
@@ -145,16 +119,22 @@ export function retrospectGeneration(session, generation, options = {}) {
   const scoped = messagesOff || messagesPosition === undefined
     ? window.rows
     : windowRows(window.rows, messagesPosition).rows;
+  // letters_position 是**独立**的窗口，不能复用 messages_position 的结果：
+  // 两者可以分别指定，例如 messages_position:none + letters_position:unit 5。
+  const lettersScoped = lettersPosition === undefined || lettersPosition === 'none'
+    ? window.rows
+    : windowRows(window.rows, lettersPosition).rows;
 
-  let letters = lettersOfGeneration(events, isCurrent ? logical : target, info, [], logical);
+  let letters = lettersOfGeneration(session, events, isCurrent ? logical : target, info, [], logical);
   if (lettersPosition === 'none') letters = [];
   else if (lettersPosition !== undefined) {
-    const keep = new Set(scoped.map((row) => row.n));
+    // letter.index 是单元号（不是消息行下标）。
+    const keep = new Set(lettersScoped.map((row) => row.unit));
     letters = letters.filter((letter) => keep.has(letter.index));
   }
 
   // units = 这一代的总单元数（不是编号列表）。
-  const out = { logical, units: new Set(window.rows.map((row) => row.unit)).size };
+  const out = { logical, units: window.rows.length };
   if (!messagesOff) {
     out.messages = scoped.map((row) => {
       const shaped = {
@@ -179,11 +159,11 @@ function clipText(text, head, tail) {
   return value.slice(0, head) + '……' + (tail > 0 ? value.slice(-tail) : '');
 }
 
-/** 取某个逻辑世代生命周期内输入的全部 letter（按调用顺序，附消息序号）。 */
-function lettersOfGeneration(events, target, info, cutoffs, currentLogical = Number.POSITIVE_INFINITY) {
+/** 取某个逻辑世代生命周期内输入的全部 letter（按调用顺序，附单元号）。 */
+function lettersOfGeneration(session, events, target, info, cutoffs, currentLogical = Number.POSITIVE_INFINITY) {
   const executes = Array.isArray(info.executes) ? info.executes.slice().sort((left, right) => left.seq - right.seq) : [];
   const generationAt = (seq) => {
-    // 新语义：逻辑世代 N 的上下文截止于 N 的 execute 声明；
+    // 逻辑世代 N 的上下文截止于 N 的 execute 声明；
     // 两个 execute 声明之间写入的 letter 属于后一个 generation（N 的推理生命周期）。
     if (executes.length > 0) {
       const next = executes.find((entry) => entry.seq > seq);
@@ -195,51 +175,62 @@ function lettersOfGeneration(events, target, info, cutoffs, currentLogical = Num
     }
     return logical;
   };
-  const out = [];
+  // 先收集所有 letter 调用。native 的真实日志可能同时有 assistant 的 tool-call
+  // 块和 tool/call 记账事件；按 callId 去重，不能把同一张便条算两次。
+  const calls = new Map();
   for (const event of events) {
-    let name;
-    let raw;
-    if (event.type === 'tool/call') {
-      name = event.data?.name;
-      raw = event.data?.arguments;
-    } else if (event.type === 'tool/ptc-dispatch-start') {
-      name = event.data?.name;
-      raw = event.data?.arguments;
-    } else continue;
-    if (name !== 'letter') continue;
-    if (generationAt(event.seq) !== target) continue;
-    let parsed = raw;
-    if (typeof raw === 'string') {
-      try { parsed = JSON.parse(raw); } catch { continue; }
+    if (event.type === 'assistant/message' && Array.isArray(event.data?.message?.content)) {
+      for (const block of event.data.message.content) {
+        if (block?.type !== 'tool-call' || block.name !== 'letter') continue;
+        const id = block.id ?? block.callId;
+        const key = typeof id === 'string' ? id : 'assistant:' + String(event.seq);
+        if (!calls.has(key)) calls.set(key, { seq: event.seq, callId: id, raw: block.arguments, time: event.time });
+      }
+    } else if (event.type === 'tool/call' && event.data?.name === 'letter') {
+      const id = event.data.callId;
+      if (typeof id === 'string' && !calls.has(id)) calls.set(id, { seq: event.seq, callId: id, raw: event.data.arguments, time: event.time });
+    } else if (event.type === 'tool/ptc-dispatch-start' && event.data?.name === 'letter') {
+      const id = event.data.subCallId;
+      if (typeof id === 'string' && !calls.has(id)) calls.set(id, { seq: event.seq, callId: id, raw: event.data.arguments, time: event.time });
+    }
+  }
+  const out = [];
+  for (const call of calls.values()) {
+    if (generationAt(call.seq) !== target) continue;
+    let parsed = call.raw;
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed); } catch { continue; }
     }
     const text = parsed?.text;
     if (typeof text !== 'string' || text.trim().length === 0) continue;
-    const surface = replaySurface(events, event.seq);
-    out.push({ index: surface.length - 1, text, time: Number.isSafeInteger(event.time) ? event.time : null });
+    out.push({
+      index: letterUnitIndex(session, events, call.seq, call.callId),
+      text,
+      time: Number.isSafeInteger(call.time) ? call.time : null,
+    });
   }
   return out;
 }
 
-/** 按日志回放 surface 到 cutoff（含），返回当时的节点 seq 列表。 */
-function replaySurface(events, cutoff) {
-  const list = [];
-  for (const event of events) {
-    if (event.seq > cutoff) break;
-    if (!SURFACE_TYPES.has(event.type)) continue;
-    const op = event.surfaceOp;
-    if (op === 'append' || op?.op === 'append') {
-      list.push(event.seq);
-      continue;
-    }
-    if (op?.op !== 'replace') continue;
-    let start = list.indexOf(op.startSeq);
-    let end = list.indexOf(op.endSeq);
-    if (start < 0 || end < start) {
-      const refs = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : [];
-      start = list.indexOf(refs[0]);
-      end = start < 0 ? -1 : start + refs.length - 1;
-    }
-    if (start >= 0 && end >= start) list.splice(start, end - start + 1, event.seq);
+/** 一个 letter 调用落在哪个单元号（用当时的日志前缀重建一次单元表）。 */
+function letterUnitIndex(session, events, cutoff, callId) {
+  try {
+    const prefix = events.filter((event) => event.seq <= cutoff);
+    const shadowId = String(session.id) + '-pm-letter-' + String(cutoff);
+    const shadow = session.constructor.create(
+      shadowId,
+      prefix,
+      { ...(session.header ?? {}), id: shadowId },
+      0,
+      session.surfaceManager?.projections,
+    );
+    const ownerCut = typeof callId === 'string' ? callId.indexOf(':ptc:') : -1;
+    const owner = ownerCut === -1 ? callId : callId.slice(0, ownerCut);
+    const units = currentUnits(shadow);
+    const unit = units.find((entry) => entry.calls.some((call) => call.id === owner));
+    return unit === undefined ? Math.max(0, units.length - 1) : unit.n;
+  } catch {
+    // 诊断信息不能因为一个重建失败就让整个 retrospect 报错。
+    return 0;
   }
-  return list;
 }

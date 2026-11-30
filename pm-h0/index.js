@@ -10,20 +10,18 @@
  * @module dsh-plugin-plastic-memories-h0
  */
 
-import { assertSinglePendingPlasticize, logicalGenerationForCall, flush, flushUserOperations, pendingReport, assertResolvedUnlocked, installPrivateRecordAppender } from './engine.js';
+import { assertSinglePendingPlasticize, logicalGenerationForCall, flush, flushUserOperations, assertResolvedUnlocked, installPrivateRecordAppender, hasPrivateRecordAppender } from './engine.js';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { registerCommands } from './commands.js';
-import { GENERATIONS_KEY, generationProjection } from './generations.js';
 import { stepGroup, surfaceNodes } from './coords.js';
 import { resolveUnitOps } from './unitops.js';
 import { normalizeSelector } from './opshape.js';
 import { isThisSelector } from './units.js';
 import { retrospect } from './retrospect.js';
 import { replayCompactedSafety } from './safetyreplay.js';
-import { openSetProfile } from './grouping.js';
 import { compileArgsValidator, ToolArgsError } from './schema.js';
 import { createMessageCapture } from './capture.js';
 
@@ -33,7 +31,8 @@ let hostAppendPluginRecord;
 try {
   const { createRequire } = await import('node:module');
   const { pathToFileURL } = await import('node:url');
-  const candidates = [process.argv[1], process.cwd() + '/package.json', import.meta.url].filter((value) => typeof value === 'string');
+  const pluginDir = fileURLToPath(new URL('.', import.meta.url));
+  const candidates = [process.argv[1], join(process.cwd(), 'package.json'), join(pluginDir, 'package.json')].filter((value) => typeof value === 'string');
   let resolved;
   for (const candidate of candidates) {
     try {
@@ -53,7 +52,9 @@ if (hostAppendPluginRecord === undefined) {
     if (typeof module.appendPluginRecord === 'function') hostAppendPluginRecord = module.appendPluginRecord;
   } catch { /* test environment */ }
 }
-if (hostAppendPluginRecord !== undefined) installPrivateRecordAppender(hostAppendPluginRecord);
+if (hostAppendPluginRecord !== undefined && !hasPrivateRecordAppender()) {
+  installPrivateRecordAppender(hostAppendPluginRecord);
+}
 
 /** 插件名。 */
 export const name = 'plastic-memories-h0';
@@ -62,7 +63,7 @@ export const name = 'plastic-memories-h0';
 export const inject = ['tools'];
 
 /** 允许的配置键（全部是诊断/呈现用途，不改变投影语义）。 */
-const KNOWN_CONFIG_KEYS = new Set(['trace', 'autoHide', 'uiHost', 'captureMessages', 'captureDir']);
+const KNOWN_CONFIG_KEYS = new Set(['trace', 'autoHide', 'captureMessages', 'captureDir']);
 
 /**
  * Profile 级状态目录：$DSH_HOME/profiles/<profile>/.pm。
@@ -141,7 +142,7 @@ function writeStateStatus(stateDir, options, captureDir) {
     writeFileSync(join(stateDir, 'status.json'), JSON.stringify({
       time: Date.now(),
       version,
-      role: options.uiHost === true ? 'ui-host' : 'preset',
+      role: 'plugin',
       captureMessages: options.captureMessages,
       captureDir,
       configFile: join(stateDir, 'config.json'),
@@ -185,7 +186,7 @@ export function readProfileUserConfig(stateDir, logger) {
  * 归一化配置。
  * @param {object|undefined} raw - patch 行里的 config。
  * @param {object} logger - ctx.logger。
- * @returns {{trace: boolean, autoHide: boolean, uiHost: boolean, captureMessages: boolean, captureDir: string}} 配置。
+ * @returns {{trace: boolean, autoHide: boolean, captureMessages: boolean, captureDir: string}} 配置。
  */
 function normalizeConfig(raw, logger) {
   const cfg = raw !== null && typeof raw === 'object' ? raw : {};
@@ -194,29 +195,12 @@ function normalizeConfig(raw, logger) {
   }
   return {
     trace: cfg.trace === true,
-    // 默认开：execute 成功时顺手隐藏报错的 PM 步骤组与成功的 set 步骤组（见 engine.js）。
+    // 默认开：plasticize 成功时顺手隐藏报错的 PM 步骤组与成功的 letter/retrospect。
     autoHide: cfg.autoHide !== false,
-    // UI 宿主行（bundle 级）：只注册世代投影并让浏览器发现客户端半身；
-    // 不注册工具/命令 —— 那是 PM 会话模式（preset 行）的事。
-    uiHost: cfg.uiHost === true,
     // 调试选项（默认关闭）：把每次真实请求的 messages 追加到 profile 的 .pm/captures/<sessionId>.jsonl。
     captureMessages: cfg.captureMessages === true,
     captureDir: typeof cfg.captureDir === 'string' ? cfg.captureDir : '',
   };
-}
-
-/**
- * 注册世代上下文投影（客户端侧边栏读的就是这条 wire 值）。
- * @param {object} ctx - 插件上下文。
- */
-function registerGenerationProjection(ctx, ready) {
-  ctx.inject(['sessionProjections'], (projectionCtx) => {
-    ready?.(projectionCtx.sessionProjections);
-    projectionCtx.effect(
-      () => projectionCtx.sessionProjections.register(generationProjection()),
-      'pm-h0: 世代上下文投影',
-    );
-  });
 }
 
 /**
@@ -249,9 +233,7 @@ function tool(spec) {
   };
 }
 
-/** ops 选填：缺省即 []（execute with [] 只兑现上一条 set）。 */
-
-/** 结果窗口参数：'none' / null 表示不要；其余按单值选择器解析。 */
+/** 结果窗口参数：'none' 表示不要；其余按单值选择器解析。 */
 function normalizePosition(value, label) {
   if (value === undefined) return undefined;
   // null 不是「不要」的意思：语义歧义，直接拒绝，只认 none。
@@ -290,7 +272,7 @@ export function apply(ctx, config) {
     : (isAbsolute(options.captureDir) ? options.captureDir : resolve(baseDir, options.captureDir));
   if (stateDir !== undefined) writeStateStatus(stateDir, options, captureDir);
 
-  // 通用模式：不再要求 PM preset；bundle 行直接注册工具、命令、投影。
+  // 通用模式：bundle 行直接注册工具与命令，不依赖 PM preset。
   // 旧分支仍可通过 old 分支找回 PM 会话模式。
 
   if (options.captureMessages) {
@@ -328,38 +310,8 @@ export function apply(ctx, config) {
     }
   }
 
-  // 工具/hook 之外的两件装配：世代投影（轨迹世代选择的数据）与用户侧 slash 命令。
-  let projectionService;
-  registerGenerationProjection(ctx, (service) => {
-    projectionService = service;
-  });
+  // 用户侧 slash 命令与工具共用同一套解析。
   registerCommands(ctx, ctx.logger);
-
-  /**
-   * 运行期一致性自检：我们的世代投影状态（可见 seq / 世代号）必须与**官方 surface**
-   * （真正用于组装推理请求的那一份）完全一致；不一致只告警一次（诊断用途，不降级功能）。
-   * @param {object} session - 目标会话。
-   */
-  const consistencyWarned = new WeakSet();
-  const checkSurfaceConsistency = (session) => {
-    if (projectionService === undefined || session === undefined || session === null) return;
-    try {
-      const state = projectionService.stateOf(session, GENERATIONS_KEY);
-      if (state === undefined || state === null) return;
-      const officialNodes = session.surface.nodes;
-      const officialGeneration = session.surface.replaceGeneration;
-      const sameGeneration = state.gen === officialGeneration;
-      const sameNodes = state.seqs.length === officialNodes.length
-        && state.seqs.every((seq, index) => seq === officialNodes[index]);
-      if (sameGeneration && sameNodes) return;
-      if (consistencyWarned.has(session)) return;
-      consistencyWarned.add(session);
-      ctx.logger?.warn?.('[pm-h0] 世代投影与官方 surface 不一致（gen ' + String(state.gen) + ' vs ' + String(officialGeneration) +
-        '，nodes ' + String(state.seqs.length) + ' vs ' + String(officialNodes.length) + '）—— 轨迹展示可能偏离真实请求');
-    } catch {
-      // 自检失败不影响主流程
-    }
-  };
 
   // ── 提交边界 ────────────────────────────────────────────────────────────
   // 挂 agent/request：那一刻 step 已打开（dsh-agent-loop 的顺序是
@@ -398,17 +350,16 @@ export function apply(ctx, config) {
     async (payload, next) => {
       await safeFlush(payload?.agent?.session, 'request', payload);
       try { replayCompactedSafety(payload?.agent?.session, payload); } catch (error) { ctx.logger?.warn?.('[pm-h0] safety replay failed: ' + String(error?.message ?? error)); }
-      checkSurfaceConsistency(payload?.agent?.session);
       return next();
     },
     { prepend: true },
   );
 
   // turn 末的兜底：只挂 agent/request 会漏掉「模型在本 turn 最后一个动作里调用 PM」。
+  // 此时 step 已经结束，safeFlush 会把整批 surface 写入延后；safety replay 同样
+  // 延后到下一个 agent/request，不能往关闭的 step 里追加 developer/message。
   ctx.on('agent/turn-stopping', (payload) => {
     void safeFlush(payload?.agent?.session, 'turn-stopping', payload);
-    try { replayCompactedSafety(payload?.agent?.session, payload); } catch (error) { ctx.logger?.warn?.('[pm-h0] safety replay failed: ' + String(error?.message ?? error)); }
-    checkSurfaceConsistency(payload?.agent?.session);
   });
 
   // ── 工具 ────────────────────────────────────────────────────────────────
@@ -468,7 +419,7 @@ export function apply(ctx, config) {
         return Promise.resolve({
           text: 'Registered ' + String(resolved.length) + ' segment(s); they will be written at the next submission boundary. '
             + 'If the surface changes before then, nothing is written and a notice is left instead.'
-            + String.fromCharCode(10) + 'Logical generation ' + String(logicalGeneration) + ' (pm-logical-generation=' + String(logicalGeneration) + ').',
+            + String.fromCharCode(10) + 'Logical generation estimate: ' + String(logicalGeneration) + ' (provisional; the final number is recorded at the boundary).',
         });
       },
     }),
@@ -590,5 +541,4 @@ export function apply(ctx, config) {
     };
   }
 
-  void pendingReport;
 }

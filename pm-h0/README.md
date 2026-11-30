@@ -1,6 +1,6 @@
 # dsh-plugin-plastic-memories-h0
 
-> **v0.50.85 通用版（任何 preset）**
+> **v0.50.86 通用版（任何 preset）**
 >
 > 让模型主动编辑自己「过去」的呈现：改写当前上下文里的一段，但会话日志一条不删。
 
@@ -10,6 +10,8 @@
 - **每次成功写入推进一个逻辑世代**，历史世代可按编号读回；
 - **安全区**：用户可以锁定某些单元，模型改不动，命中即报错；
 - **自动隐藏**：成功写入后，早先的噪音单元（失败的调用、成功的 letter / retrospect）自动收起。
+
+本包只包含服务端工具层，不含 Web 客户端/浏览器半身；UI 不影响工具语义。
 
 ## 三层
 
@@ -24,7 +26,8 @@ Context     Surface 在模型输入里的具体形态（deriveMessages）
 - 逻辑世代从 0 起，每次成功写入加一；每次成功的压缩 checkpoint 也算一个边界；
 - unit 0 是系统提示词；
 - 一个单元 = 一条 assistant 消息 + 它的全部工具结果；工具结果不单独编号；
-- 世代页签上的 `#n` 与 `retrospect` 返回的 `unit` 一致。
+- 空的 system/developer/assistant 节点和 PM 的空洞不占单元编号；
+- `retrospect` 返回的 `unit` 就是 `plasticize` 使用的编号。
 
 ## 工具
 
@@ -43,8 +46,8 @@ plasticize({
 - 一条 op = 一个选择器 + 一条替代文本，对应一次替换；要改多段就写多条 op，且不得重叠；
 - 写入发生在**下一个提交边界**，不是调用当下；边界上失败会留下说明，不会静默失败；
 - 一次程序（或一条消息）只能调用一次 plasticize；
-- `lock_this: true` 把替代文本本身放进安全区；
-- `unit 0`（系统提示）只读。
+- `lock_this: true` 把替代文本本身放进安全区；此时 `new_text` 必须非空；
+- `unit 0`（系统提示）只读，不能被 `plasticize` 重塑。
 
 ### retrospect
 
@@ -109,7 +112,7 @@ letter({ text: "给未来世代的一句话" })
 ## 安装
 
 ```bash
-dsh plugin --profile web2 add file:/绝对路径/可塑性记忆/dist/dsh-plugin-plastic-memories-h0-0.50.85.tgz
+dsh plugin --profile web2 add file:/绝对路径/可塑性记忆/dist/dsh-plugin-plastic-memories-h0-0.50.86.tgz
 ```
 
 开发用 stage：
@@ -119,13 +122,13 @@ dsh plugin --profile web2 add file:/绝对路径/可塑性记忆/dist/dsh-plugin
 dsh plugin --profile web2 add link:/var/data/dsh-workspace-Flatpak/可塑性记忆/staged/dsh-plugin-plastic-memories-h0
 ```
 
-冷启动 profile 后生效。
+本包的 `cordis.patch.yml` 是空的：安装不会自动把插件行塞进任何 profile。请在目标 profile 的插件装配中自行加入 `dsh-plugin-plastic-memories-h0`，再冷启动。
 
 ## 测试
 
 ```bash
-npm test        # 12 套 / 252 条
-node uitest.mjs # UI 103 条
+pnpm install    # 按 pnpm-lock.yaml 安装测试宿主依赖（link: 到共享 npm-base）
+pnpm test       # 6 套 / 290 条：契约、集成、语法→surfaceOp 差分、retrospect、PTC、版本检查
 ```
 
 ## 已知限制
@@ -133,4 +136,5 @@ node uitest.mjs # UI 103 条
 1. DSH 的 surfaceOp 没有 delete：隐藏只能表示为一个「推导为空」的 developer 节点，节点本身仍占 seq；
 2. 安全区重放无法插在摘要与保留段之间（DSH 无 insert），只能追加在末尾；
 3. 批量写入不是原子的：崩溃可能留下半批，靠 WAL commit 校验发现，无法自动修复（DSH 无截断 API）；
-4. 旧 PM preset / cookie 语义仅保留在 git 分支 old（fe676aa）。
+4. 本版本已移除 Web UI 与旧 cookie/preset 语义；需要历史实现时看 git 分支 old；
+5. `/plasticize` 用户命令的投影不走工具的 WAL、不触发自动隐藏；它主要用于人工调试，模型写入路径才保证 WAL 与自动隐藏。

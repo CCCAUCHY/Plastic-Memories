@@ -7,6 +7,8 @@
 # 只提交打包产物（.tgz）；staged/link 版与本地目录不提交
 dist/*.map
 node_modules/
+.pnpm-store/
+.pnpm-cache/
 staged/
 .work/
 # real session logs & exports (privacy)

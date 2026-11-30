@@ -1,10 +1,23 @@
 # Changelog
 
-版本号同时出现在三处，versioncheck.mjs 守住一致性，并会在「行为代码改了但版本号没升」时报红：
+版本号以 package.json 为准；versioncheck.mjs 守住版本、bundle patch、打包闭包与依赖声明的一致性。
 
-- package.json 的 version
-- presets/pm.patch.yml 里 preset 的 name（UI 会话模式列表显示：PM · 可塑记忆 vX.Y.Z）
-- presets/pm.patch.yml 里 persona.suffix 正文开头（模型上下文里能看到）
+## 0.50.86
+
+**工具层语义整改：移除 UI 半身，统一 unit 坐标，修正 surfaceOp 翻译边界。**
+
+- 删除 client.js / client-glue / client-patches / build-client / rebuild-from-dsh / trajectory-vendor / uitest 及世代 UI 投影；
+- 移除 cookie / grouping / generation-context 等旧路径；包只保留服务端工具层；
+- 单元切分统一：空 system/developer/assistant 不占 unit；assistant 只吞并 callId 匹配的 tool/result；
+- 选择器改为端点解析，unit 0 to 100000000 不再先分配数组；跨空 developer 洞的区间会包含洞；
+- 同批重叠改为按声明隔离：只拒绝冲突声明，不拖死同批合法声明；完全相同的 op 不再静默去重；
+- 修正替换节点之后的区间端点反转（surface 顺序不再按 seq 数字排序）；
+- turn-stopping 已 step/end 时整批延后，不写进关闭的 step；损坏/拒绝提示延后到下一个打开的 step；
+- WAL checkpoint 的 upTo 改为最后一个数据事件 seq；私有事件缺 appendPluginRecord 注入时 fail closed；
+- 测试依赖改为项目自己的 devDependencies + pnpm-lock.yaml + pnpm-workspace.yaml（link: 共享 npm-base），不再使用 DSH_CHECKOUT / npx / 其它工作区；
+- 新增测试：语法→surfaceOp 独立差分（含 120 例随机）、单元表同源、PTC 字符串参数、WAL/step/端点回归。
+
+全套 **6 套 / 290 条**。
 
 ## 0.50.85
 

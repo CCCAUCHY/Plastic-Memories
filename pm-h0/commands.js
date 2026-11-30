@@ -1,10 +1,10 @@
 /**
  * Plastic Memories — 用户侧 slash 命令（单一入口）。
  *
- *   /plasticize <单元序号或[起,止]> <替代文本>  稳定化（文本原样，可含换行；空 = 隐藏）
- *   /plasticize hide <单元序号或[起,止]>  隐藏
- *   /plasticize lock <单元序号或[起,止]>  纳入安全区
- *   /plasticize unlock <单元序号或[起,止]>  移出安全区
+ *   /plasticize <unit a[ to b]>: <替代文本>  稳定化（文本原样，可含换行；空 = 隐藏）
+ *   /plasticize hide <unit a[ to b]>  隐藏
+ *   /plasticize lock <unit a[ to b]>  纳入安全区
+ *   /plasticize unlock <unit a[ to b]>  移出安全区
  *   /plasticize unlock all         当前世代全部轨迹移出安全区
  *   /plasticize prelock             下一条用户消息（触发落盘的那条）纳入安全区
  *   /plasticize clear               清空当前全部待落盘操作

@@ -17,7 +17,7 @@ Plastic Memories lets a model edit how its own past appears in the current conte
 
 ## Status
 
-- Version **0.50.85**, experimental; no stable release yet.
+- Version **0.50.86**, experimental; no stable release yet.
 - Works with any preset (the tools are registered globally).
 - Written in plain JavaScript, no runtime dependencies.
 
@@ -25,14 +25,14 @@ Plastic Memories lets a model edit how its own past appears in the current conte
 
 ```bash
 # from a built tarball
-dsh plugin --profile <profile> add file:/path/to/dist/dsh-plugin-plastic-memories-h0-0.50.85.tgz
+dsh plugin --profile <profile> add file:/path/to/dist/dsh-plugin-plastic-memories-h0-0.50.86.tgz
 
 # or from a staged checkout
 ./install-pm.sh stage
 dsh plugin --profile <profile> add link:/path/to/staged/dsh-plugin-plastic-memories-h0
 ```
 
-Restart the profile and hard-refresh the Web UI.
+`cordis.patch.yml` is intentionally empty: installing the package never injects a plugin row into any profile. Add `dsh-plugin-plastic-memories-h0` to your profile's plugin assembly and restart. This version ships no Web client half.
 
 ## The three tools
 
@@ -80,15 +80,11 @@ THEORY.zh.md      design theory (Chinese)
 
 ```bash
 cd pm-h0
-npm test          # 12 suites, 256 assertions
-node uitest.mjs   # 103 UI assertions
+pnpm install    # install test-host packages from pnpm-lock.yaml (link: to shared npm-base)
+pnpm test       # 6 suites, 290 assertions
 ```
 
-The suites need a DSH checkout for the host runtime packages (cordis, dsh-session, dsh-tools). If the default path does not apply, point `DSH_CHECKOUT` at one:
-
-```bash
-DSH_CHECKOUT=/path/to/dsh npm test
-```
+Test dependencies are declared by the project's own `package.json` + `pnpm-lock.yaml` and installed in `pm-h0/node_modules`; `DSH_CHECKOUT` and npx caches are no longer used.
 
 ## License
 

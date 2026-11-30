@@ -44,6 +44,8 @@ function appendReplayMessage(session, text, source, turn, step) {
  */
 export function replayCompactedSafety(session, at = {}) {
   if (session === undefined || session === null) return 0;
+  // 没有打开的 turn/step 时不能写 developer/message；延后到下一个请求。
+  if (!Number.isSafeInteger(at.turn) || at.turn <= 0 || !Number.isSafeInteger(at.step) || at.step <= 0) return 0;
   const events = session.snapshotEvents();
   const locks = lockedSeqs(session);
   if (locks.size === 0) return 0;

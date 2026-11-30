@@ -17,7 +17,7 @@
 
 ## 状态
 
-- 版本 **0.50.85**，实验阶段，尚无正式版。
+- 版本 **0.50.86**，实验阶段，尚无正式版。
 - 任何 preset 都可用（工具全局注册）。
 - 纯 JavaScript，无运行时依赖。
 
@@ -25,14 +25,14 @@
 
 ```bash
 # 从构建好的 tarball
-dsh plugin --profile <profile> add file:/路径/dist/dsh-plugin-plastic-memories-h0-0.50.85.tgz
+dsh plugin --profile <profile> add file:/路径/dist/dsh-plugin-plastic-memories-h0-0.50.86.tgz
 
 # 或从 stage 目录链接
 ./install-pm.sh stage
 dsh plugin --profile <profile> add link:/路径/staged/dsh-plugin-plastic-memories-h0
 ```
 
-重启 profile 并硬刷新 Web UI。
+本包的 `cordis.patch.yml` 是空的：安装后请在目标 profile 的插件装配中自行加入 `dsh-plugin-plastic-memories-h0`，再冷启动。本版本不包含 Web 客户端半身。
 
 ## 三个工具
 
@@ -80,15 +80,11 @@ THEORY.zh.md      设计理论（中文）
 
 ```bash
 cd pm-h0
-npm test          # 12 套 / 256 条
-node uitest.mjs   # 103 条 UI 断言
+pnpm install    # 按 pnpm-lock.yaml 安装测试宿主依赖（link: 到共享 npm-base）
+pnpm test       # 6 套 / 290 条
 ```
 
-测试需要一份 DSH 检出（用到 cordis / dsh-session / dsh-tools 等宿主包）。默认路径不适用时用 `DSH_CHECKOUT` 指定：
-
-```bash
-DSH_CHECKOUT=/path/to/dsh npm test
-```
+测试依赖由项目自己的 `package.json` + `pnpm-lock.yaml` 声明，安装在 `pm-h0/node_modules`；不再需要 `DSH_CHECKOUT` 或 npx 缓存。
 
 ## 许可
 

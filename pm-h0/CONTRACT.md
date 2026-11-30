@@ -15,10 +15,16 @@
 | `unit 17 to 28` | 闭区间，含两端 |
 | `unit 17 through 28` / `til` / `-` / `–` | 同上 |
 | `17`（数字或数字字符串） | 单元素 |
-| `unit 17:` | 同上（尾随冒号可选） |
+| `17 to 28` / `17 through 28` / `17-28` | 同上（裸区间也接受） |
+| `unit 17:`（也接受全角 `：`） | 同上（尾随冒号可选） |
 | `this` | 仅工具路径：承载本次调用的单元 |
 
+大小写、`unit` 与数字之间的空白不敏感；`unit 3 to 3` 等价于单元素。
 被拒绝：`[17,28]`、`(17,20)`、`unit 20 to 17`（起点大于终点）、空字符串。
+
+**单元编号**：先按 DSH 的 `deriveEventMessage` 去掉所有空消息（空 system/developer/assistant 与 PM 空洞），
+再把“assistant + 紧随其后的、callId 匹配的全部 tool/result”合并成一个单元。孤儿 tool/result 单独成单元。
+
 
 ---
 
@@ -36,13 +42,15 @@
 |---|---|---|---|
 | `positions` | 单个选择器 | — | 必需；**单值**（`"unit 5"` / `"unit 5 to 9"` / `"this"` / 数字）。一个 op 只选一段、只产出一条替代文本；多段请写多条 op |
 | `new_text` | string | `""` | 这条 op 的替代文本；空串 = 纯隐藏 |
-| `lock_this` | boolean | `false` | 把替代消息本身锁进安全区 |
+| `lock_this` | boolean | `false` | 把替代消息本身锁进安全区；要求 `new_text` 非空 |
 
 未知字段直接报错；`positions` 不是合法选择器（含数组）直接报错。
+同一条声明内、或同一批声明之间出现重叠（包括完全相同的区间）会在**工具执行期**报错，不会先回 Registered。
+一条声明失败只拒绝它自己，不拖死同批其它合法声明。
 
-> **unit 0 是系统提示，只能查看、不能被重塑**：DSH 只允许 `system/message` 改写它，用替代文本会被宿主拒绝，所以插件提前报错。
+> **unit 0 是系统提示，只能查看、不能被 `plasticize` 重塑**：DSH 只允许 `system/message` 改写它，用替代文本会被宿主拒绝，所以插件提前报错。`/plasticize lock/unlock unit 0` 不是重塑，允许执行。
 
-> `types` 已删除：spans 通道移除后它没有任何实现，属于死字段。
+> `types` / `spans` / `option: set` 都已删除，传旧字段会直接被 schema 拒绝。
 
 ### 语义
 
@@ -50,7 +58,8 @@
 - 选择器命中的整段被 `new_text` 取代（空串即纯隐藏）；要拆成多段就写多条 op；
 - 一次 run_code 程序（或一条 assistant 消息）只允许一次 plasticize 调用；
 - 命中安全区报错；
-- 成功写入后，早于它、含失败 PM 调用 / 成功 letter / 成功 retrospect 的整个单元会被自动隐藏；本次调用的回执本身保留。
+- 提交边界没有打开的 step（turn-stopping 已 step/end）时**整批延后**，不写任何 surface；下一个 agent/request 再落盘；
+- 成功写入后，早于它、含失败 PM 调用 / 成功 letter / 成功 retrospect 的整个单元会被自动隐藏；本次调用的回执本身保留；
 
 ### 写入协议（WAL）
 
@@ -64,7 +73,7 @@
 
 - `hash` = 第 2 步那批事件的 sha256（字段 { seq, type, data, surfaceOp, sourceEventSeqs }，不含 time）；
 - 每次 flush 回溯**最后一条** `commit` / `commit-checkpoint`：遇到 commit 就重算哈希比对，
-  遇到 commit-checkpoint 就跳过（它之前的一律不查）；
+  遇到 commit-checkpoint 就跳过（它之前的一律不查）；checkpoint 的 `upTo` 是**最后一个数据事件**的 seq，不含 checkpoint 自己；
 - 回溯上限 2000 条事件，扫不到标记按「太旧、不查」处理；
 - 名字里带 `commit` 是为了和「压缩 checkpoint」区分：这里的 commit-checkpoint 只表示
   「这一批 WAL 已完整写入」，与逻辑世代的压缩检查点无关。
@@ -101,27 +110,30 @@ retrospect 走「折叠日志前缀 → DSH 推导消息」，只有切点不同
 - 两者共用 rowsAt(session, cut, ...)；
 - 本步其余工具结果不在 self 里：它们不是本次请求的输入；
 
-### 执行规格（execute → surfaceOp）
+### 执行规格（plasticize → surfaceOp）
 
-`pmspec.mjs` 把「一次 execute 应该写出什么事件」写成纯函数，**不依赖 DSH 的消息推导**：
+`translatetest.mjs` 用一个**不 import units.js/unitops.js 的独立实现**重写单元切分与选择器解析，
+再和真实 `flush` 写出的事件逐条比对：
 
 ```text
-输入：执行前工作面节点（seq + 事件类型）、ops、安全区锁
+输入：执行前工作面节点、ops、安全区锁
 输出：事件列表 [{ startSeq, endSeq, seqs, text }] 或错误 { code, index }
 ```
 
 规则：
 
-1. 单元 = 一条 `assistant/message` + 紧随其后的 `tool/result`；其余节点各自成单元；
+1. 先按 DSH 的 `deriveEventMessage` 去掉空消息；单元 = 一条 `assistant/message` +
+   紧随其后的、callId 匹配的全部 `tool/result`；孤儿结果各自成单元；
 2. 选择器命中一段**连续**单元区间；
-3. 区间对应的 seq 是工作面上的连续片段（首单元首 seq … 末单元末 seq）；
+3. 区间对应的 seq 是工作面上的**surface 顺序**切片（首单元首 seq … 末单元末 seq）；
+   替换节点的 seq 可能大于后面的原节点，不能按数字排序；区间会包含单元之间的空 developer 洞；
 4. 一个操作恰好写出一条 `replace`；空文本 = 纯隐藏；
 5. 命中系统提示 → `system-prompt`（独立规则，与安全区无关）；
 6. 命中安全区 → `safety-zone`；
-7. 越界 → `out-of-range`；多个操作重叠 → `overlap`。
+7. 越界 → `out-of-range`；同一声明内/同批声明之间重叠 → 工具执行期直接报错，不静默去重。
 
-`spectest.mjs` 拿这个规格和真实 `flush` 写出的事件逐条比对（区间、`sourceEventSeqs`、文本），
-再加 30 例随机差分与 `verify.js` 审计。
+`translatetest.mjs` 还跑 120 例随机差分、`verify.js` 审计、端点顺序、空 developer 洞、
+turn-stopping 延后等回归；`spectest.mjs` / `pmspec.mjs` 已随旧路径删除。
 
 ### 两种拒绝：系统提示 vs 安全区
 
@@ -141,8 +153,9 @@ retrospect 走「折叠日志前缀 → DSH 推导消息」，只有切点不同
 
 ### 返回（`{ text }`）
 
-- `Preview only (not committed). The next generation would contain N messages[ (showing units a, b of T)]:` + 逐行预览；
-- `Registered K segment(s); they will be written at the next submission boundary.` + `Logical generation L (pm-logical-generation=L).` + 每个批次的段数。
+- `Registered K segment(s); they will be written at the next submission boundary.`
+- 随后一行 `Logical generation estimate: L (provisional; the final number is recorded at the boundary).`
+  边界可能因为安全区变化/前序声明冲突而拒绝，所以回执里的编号只是估计，最终以 `plugin:plastic-memories/logical` 为准。
 
 ### 错误（消息要可断言）
 
@@ -172,11 +185,12 @@ retrospect 走「折叠日志前缀 → DSH 推导消息」，只有切点不同
 }
 ```
 
-- `units` 是**总数**（不是编号列表）；行内字段：`unit`（plasticize 的位置）、`role`（system / user / assistant / developer；tool 结果与其 assistant 同单元，按 assistant 标注）、`text`、`calls?`、`locked?`（**仅当前世代**）；
+- `units` 是**总数**（不是编号列表）；`messages` **一行一单元**，行内字段：`unit`（plasticize 的位置）、`role`（system / user / assistant / developer；tool 结果与其 assistant 同单元，按 assistant 标注）、`text`、`calls?`、`locked?`（**仅当前世代**）；
 - 没有 `n` / `seq` / `type`：行号可由数组下标得到，`seq` 是内部字段；
-- `self` 用的是「本次请求的输入」：截到最新 assistant 之前；
-- 历史世代用的是产生该世代 execute 的那次请求的输入；
-- `preview: true` 只裁 text，结构不变。
+- `letters[].index` 是**单元号**，不是消息行下标；
+- `messages_position` 与 `letters_position` 各自独立筛选，可以一个为 `none`、另一个仍指定单元；
+- `self` 用的是「本次请求的输入」：截到承载本次调用的 assistant 之前；
+- 历史世代用的是产生该世代 execute/压缩检查点的那次请求的输入；没有预览模式。
 
 ### 错误
 
@@ -223,7 +237,7 @@ retrospect 走「折叠日志前缀 → DSH 推导消息」，只有切点不同
 
 ```
 parsePlasticizeCommand("<selector>: <text>")
-  ≡ normalizeOp({ positions: ["<selector>"], new_text: "<text>" })
+  ≡ normalizeOp({ positions: "<selector>", new_text: "<text>" })
 ```
 
 即：**命令文本 = 单元素 positions 的 op，外加冒号终结符**。

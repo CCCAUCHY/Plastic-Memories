@@ -9,7 +9,7 @@
 
 import { logicalGenerations, lockedSeqs } from './engine.js';
 import { classifyMessage, selectUnits } from './units.js';
-import { derivedMessage } from './coords.js';
+import { callIdOf, derivedMessage, resultCallIdOf } from './coords.js';
 
 /**
  * 任意切点的单元行：retrospect 的 self 与历史都只调这一个函数，只有 cut 不同。
@@ -42,7 +42,7 @@ export function cutoffForCall(session, callId) {
   for (const event of session.snapshotEvents()) {
     if (event.type !== 'assistant/message') continue;
     const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : [];
-    if (content.some((block) => block?.type === 'tool-call' && (block.id === callId || block.id === owner))) return event.seq;
+    if (content.some((block) => block?.type === 'tool-call' && (callIdOf(block) === callId || callIdOf(block) === owner))) return event.seq;
   }
   return undefined;
 }
@@ -76,66 +76,68 @@ function callsOf(message) {
   const content = Array.isArray(message?.content) ? message.content : [];
   return content
     .filter((block) => block?.type === 'tool-call' && typeof block.name === 'string')
-    .map((block) => ({ id: typeof block.id === 'string' ? block.id : undefined, name: block.name }));
+    .map((block) => ({ id: callIdOf(block), name: block.name }));
 }
 
 /**
- * 把捕获/DSH Message[] 合并成模型可过滤视图。
- * 顺序只来自 messages 数组；id 只用于查事件和锁，不输出。
- * 安全区只属于当前世代：历史世代不返回 locked（那时的锁还没建立）。
- * @param {object} session
- * @param {Array<object>} messages
+ * 把消息条目合并成“一个单元一行”的模型可过滤视图。
+ *
+ * 单元 = 一条 assistant 消息 + 紧随其后的全部 tool 消息；其余消息各自成单元。
+ * tool 的文本并入 assistant 行，role 仍标成 assistant —— 模型不需要知道
+ * “工具结果单独一行”，它看到的是一个完整的步骤。
+ *
+ * @param {object} session - 目标会话。
+ * @param {Array<{seq:number,message:object}>} entries - 按工作面顺序的消息条目。
  * @param {{locks?: boolean}} [options] - locks=false 时不标注安全区。
- * @returns {Array<object>} [{n,unit,type,text,calls?,locked?}]
+ * @returns {Array<object>} [{n,unit,role,type,text,calls?,locked?,seqs}]
  */
 export function compactMessages(session, entries, options = {}) {
-  const rows = groupRows(entries.map((entry) => entry.message));
-  for (let index = 0; index < rows.length; index += 1) rows[index].seq = entries[index].seq;
+  const rows = [];
+  let current;
+  let openCallIds = new Set();
+  for (const entry of entries) {
+    const message = entry.message;
+    const calls = callsOf(message);
+    const role = String(message?.role ?? 'unknown');
+    const isTool = role === 'tool';
+    const callId = resultCallIdOf(message);
+    // 只有 callId 明确属于当前 assistant 的未闭合调用，才算同一单元。
+    // 不能因为 currentCallIds 恰好为空就把一个孤儿工具结果并进文本 assistant。
+    const continuation = isTool && current !== undefined && callId !== undefined && openCallIds.has(callId);
+    if (!continuation) {
+      current = {
+        n: rows.length,
+        unit: rows.length,
+        role,
+        type: classifyMessage(message).type,
+        text: '',
+        seqs: [],
+      };
+      rows.push(current);
+      openCallIds = new Set(calls.map((call) => call.id).filter((id) => typeof id === 'string'));
+    } else {
+      openCallIds.delete(callId);
+    }
+    const text = textOf(message);
+    if (text.length > 0) current.text = current.text.length === 0 ? text : current.text + String.fromCharCode(10) + text;
+    current.seqs.push(entry.seq);
+    if (calls.length > 0) {
+      if (!Array.isArray(current.calls)) current.calls = [];
+      for (const call of calls) current.calls.push(call.name);
+    }
+    if (typeof message?.id === 'string' && current.id === undefined) current.id = message.id;
+    if (isTool) current.role = 'assistant';
+  }
   if (options.locks !== false) {
     const locks = lockedSeqs(session);
-    for (const row of rows) if (locks.has(row.seq)) row.locked = true;
+    for (const row of rows) if (row.seqs.some((seq) => locks.has(seq))) row.locked = true;
   }
   return rows;
 }
 
 /**
- * 只按消息内容分组单元（不依赖会话，预览用的影子工作面也能用）。
- * @param {Array<object>} messages - DSH Message[]。
- * @returns {Array<object>} [{n,unit,type,text,calls?,id?}]
- */
-export function groupRows(messages) {
-  const out = [];
-  let unit = -1;
-  let currentCallIds = new Set();
-  for (const message of messages) {
-    const calls = callsOf(message);
-    const role = String(message?.role ?? '');
-    const isTool = role === 'tool';
-    const callId = typeof message?.toolCallId === 'string' ? message.toolCallId : undefined;
-    const continuation = isTool && unit >= 0 && (currentCallIds.size === 0 || (callId !== undefined && currentCallIds.has(callId)));
-    if (!continuation) {
-      unit += 1;
-      currentCallIds = new Set(calls.map((call) => call.id).filter((id) => typeof id === 'string'));
-    } else if (callId !== undefined) {
-      currentCallIds.delete(callId);
-    }
-    const entry = {
-      n: out.length,
-      unit,
-      role: String(message?.role ?? 'unknown'),
-      type: classifyMessage(message).type,
-      text: textOf(message),
-    };
-    if (calls.length > 0) entry.calls = calls.map((call) => call.name);
-    if (typeof message?.id === 'string') entry.id = message.id;
-    out.push(entry);
-  }
-  return out;
-}
-
-/**
  * 按单元选择器裁窗口：行保持原编号，只丢掉未选中的。
- * @param {Array<object>} rows - groupRows / compactMessages 的结果。
+ * @param {Array<object>} rows - compactMessages 的结果（一行一单元）。
  * @param {string|number|undefined} selector - 单值选择器；undefined 表示不裁。
  * @returns {{rows: Array<object>, total: number, selected: number[]|undefined}}
  */
