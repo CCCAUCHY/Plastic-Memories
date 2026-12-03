@@ -32,6 +32,12 @@ dsh plugin --profile <profile> add file:/路径/dist/dsh-plugin-plastic-memories
 dsh plugin --profile <profile> add link:/路径/staged/dsh-plugin-plastic-memories-h0
 ```
 
+本包是工作区自行开发的软件，不写 `dependence.json`。如需跨工作区稳定入口，由本工作区在共享软链目录建软链（`wpkg` 不参与维护）：
+
+```bash
+ln -sfn /路径/staged/dsh-plugin-plastic-memories-h0 /var/data/dsh-workspace-Flatpak/additionalWritableRoots/links/dsh-plugin-plastic-memories-h0
+```
+
 本包的 `cordis.patch.yml` 是空的：安装后请在目标 profile 的插件装配中自行加入 `dsh-plugin-plastic-memories-h0`，再冷启动。本版本不包含 Web 客户端半身。
 
 ## 三个工具

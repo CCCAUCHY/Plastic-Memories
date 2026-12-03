@@ -122,6 +122,13 @@ dsh plugin --profile web2 add file:/绝对路径/可塑性记忆/dist/dsh-plugin
 dsh plugin --profile web2 add link:/var/data/dsh-workspace-Flatpak/可塑性记忆/staged/dsh-plugin-plastic-memories-h0
 ```
 
+本包是工作区自行开发的软件。按依赖管理约定，可以在共享软链目录建一个稳定入口（由本工作区维护，`wpkg` 不参与）：
+
+```bash
+ln -sfn /var/data/dsh-workspace-Flatpak/可塑性记忆/staged/dsh-plugin-plastic-memories-h0 /var/data/dsh-workspace-Flatpak/additionalWritableRoots/links/dsh-plugin-plastic-memories-h0
+dsh plugin --profile web2 add link:/var/data/dsh-workspace-Flatpak/additionalWritableRoots/links/dsh-plugin-plastic-memories-h0
+```
+
 本包的 `cordis.patch.yml` 是空的：安装不会自动把插件行塞进任何 profile。请在目标 profile 的插件装配中自行加入 `dsh-plugin-plastic-memories-h0`，再冷启动。
 
 ## 测试
