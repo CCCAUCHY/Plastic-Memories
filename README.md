@@ -32,7 +32,7 @@ dsh plugin --profile <profile> add file:/path/to/dist/dsh-plugin-plastic-memorie
 dsh plugin --profile <profile> add link:/path/to/staged/dsh-plugin-plastic-memories-h0
 ```
 
-The plugin is locally developed software, so it is not declared in `dependence.json`. For a stable cross-workspace entry point, this workspace owns a symlink in the shared links directory (`wpkg` does not manage it):
+The plugin is locally developed software, so it is not declared in `dependence.json`. The shared links directory (`$LINKS`) is maintained by the user; agents never create entries there. If you want a stable entry point, create it yourself:
 
 ```bash
 ln -sfn /path/to/staged/dsh-plugin-plastic-memories-h0 /var/data/dsh-workspace-Flatpak/additionalWritableRoots/links/dsh-plugin-plastic-memories-h0

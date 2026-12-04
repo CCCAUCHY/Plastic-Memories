@@ -122,7 +122,7 @@ dsh plugin --profile web2 add file:/绝对路径/可塑性记忆/dist/dsh-plugin
 dsh plugin --profile web2 add link:/var/data/dsh-workspace-Flatpak/可塑性记忆/staged/dsh-plugin-plastic-memories-h0
 ```
 
-本包是工作区自行开发的软件。按依赖管理约定，可以在共享软链目录建一个稳定入口（由本工作区维护，`wpkg` 不参与）：
+本包是工作区自行开发的软件，不写 `dependence.json`。共享软链目录 `$LINKS` 由用户手动维护，agent 不代建；如需稳定入口，请由用户自行执行：
 
 ```bash
 ln -sfn /var/data/dsh-workspace-Flatpak/可塑性记忆/staged/dsh-plugin-plastic-memories-h0 /var/data/dsh-workspace-Flatpak/additionalWritableRoots/links/dsh-plugin-plastic-memories-h0

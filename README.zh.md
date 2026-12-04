@@ -32,7 +32,7 @@ dsh plugin --profile <profile> add file:/路径/dist/dsh-plugin-plastic-memories
 dsh plugin --profile <profile> add link:/路径/staged/dsh-plugin-plastic-memories-h0
 ```
 
-本包是工作区自行开发的软件，不写 `dependence.json`。如需跨工作区稳定入口，由本工作区在共享软链目录建软链（`wpkg` 不参与维护）：
+本包是工作区自行开发的软件，不写 `dependence.json`。共享软链目录 `$LINKS` 由用户手动维护，agent 不代建；如需稳定入口，请由用户自行执行：
 
 ```bash
 ln -sfn /路径/staged/dsh-plugin-plastic-memories-h0 /var/data/dsh-workspace-Flatpak/additionalWritableRoots/links/dsh-plugin-plastic-memories-h0
